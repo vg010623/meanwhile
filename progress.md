@@ -87,6 +87,28 @@ Layers: **core** (events, spool, wait state machine: knows nothing about learnin
 5. **Homebrew:** create the repo `vg010623/homebrew-tap` and add a repo secret `HOMEBREW_TAP_GITHUB_TOKEN` (a token with contents:write on the tap).
 6. **Release:** `git tag v0.1.0 && git push --tags`.
 
+## NEXT: context-aware "moment" cards (agreed with the owner, Dec 2026)
+
+**Why.** About 40 cold emails got 1 reply. The tester liked that the card steps aside when Claude needs input and stays until the run ends, but **wouldn't keep general lessons open daily: "I'd use it if the cards reacted to what Claude was doing."** General lessons stay as a "beginner mode". This matches the owner's own doubt ("Near-term direction" below).
+
+**The point (vs. Ctrl+O).** Ctrl+O shows *what* Claude did (a log). A moment card says *why it matters and what to do differently*, at the moment the person has a reason to care, like a driving instructor next to a speedometer. Some moments aren't visible in Ctrl+O at all (patterns over time: the 4th attempt, a long session, unusually big output). **The bar: every moment card must add the "why" plus one practical tip.** A card that only restates the log has failed.
+
+**Decisions (owner):**
+- **Default mode: Moments.** The panel opens *only* when a moment fires (it respects `/meanwhile off`). **Beginner mode** is today's behaviour (next general lesson on every long prompt) plus moments. Store the mode in `$.store`, add a command (e.g. `/meanwhile mode moments|beginner`) and a panel button, and probably a `setup` question later.
+- **Appearance:** a **"Right now:" line** at the top of the panel saying what Claude just did, with a **[Read]** button that opens the matching card. **‹ Back returns to the person's place** (opening a moment card must not move saved progress).
+- **v1 = 3 moments, using lessons that already exist:**
+  1. Reads **8+ files in one turn** → "Claude has read N files this turn" → `context-window` card `the-model-s-desk`.
+  2. A **Bash command with big output** (tests or a build; threshold to choose, e.g. 300+ lines) → "That run printed ~N lines into context" → `context-engineering` card `curate-tool-output`.
+  3. **Edits the same file 3+ times in a turn** (a retry loop) → "Claude is on attempt N at this fix" → `context-window` card `why-long-chats-drift`.
+  - Later, once the lessons are written: a subagent starts (`subagents-and-isolation`), compaction (`compaction`; check the `session.compact` event exists), a long session (`when-to-reset`).
+- **Not annoying:** each moment fires at most once per session, at most one every few minutes, and not if that card was read today.
+
+**Build notes (to verify against the API types: load the `plugin-authoring` skill first):**
+- Detection lives in the mod (`tool.call` gives the tool name and input: count `Read` calls per turn, `Edit`/`Write` per `file_path`; check what the `tool.call` result carries for a Bash command's output size). Reset the counters on `turn.start`.
+- Showing a card without moving progress: add a Go command such as `meanwhile lesson peek CONCEPT CARD` (a card lesson JSON with no `setPosition`, plus whether it was read today). Back = `lesson current`.
+- **Moment copy:** write the "Right now" line plus a one-line "why / what to do" tip per moment (owner reviews). The full card follows on Read.
+- Then: a new beta, and a second outreach round with the hook "it now reacts to what Claude is doing".
+
 ## Feedback outreach (started 21 Nov 2026)
 
 - 40 people who build or write about Claude Code tooling were found by a research agent (public sources only; every email checked as published by the person). The list is in the owner's `~/Downloads/meanwhile-feedback-contacts.csv`.
