@@ -39,7 +39,22 @@ export type Lesson = {
   picks?: ConceptInfo[]
   all?: ConceptInfo[]
   notice?: string
+  read_today?: boolean // set by `lesson peek` / `lesson read`
 }
+
+// A "moment": something Claude just did that a card explains, shown as a
+// "Right now:" line at the top of the panel with a Read button.
+export type Moment = {
+  id: 'many-reads' | 'big-output' | 'edit-loop'
+  line: string // what Claude just did
+  tip: string // why it matters and what to do about it
+  conceptId: string
+  cardId: string
+}
+
+// moments: the panel opens only when a moment fires. beginner: it also
+// opens with the next general lesson whenever Claude works a while.
+export type Mode = 'moments' | 'beginner'
 
 // "Go deeper": a conversation about one card, through the person's own
 // Claude session, saved in the Go app's database (shared with the
@@ -73,7 +88,10 @@ declare module 'claude-code' {
       lessonError: string // "" when the last call worked
       deeper: DeeperView
       band: boolean // the side panel couldn't be placed: show the strip above the prompt
-      autoOpen: boolean // open by itself after 4 s of work (mirrors $.store 'autoOpen')
+      autoOpen: boolean // open by itself at all (mirrors $.store 'autoOpen')
+      mode: Mode // mirrors $.store 'mode'
+      moment: Moment | null // the latest moment this turn
+      peeking: boolean // the lesson on screen is a moment card, not the person's place
     }
   }
 }

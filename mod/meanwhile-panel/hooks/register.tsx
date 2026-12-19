@@ -1,6 +1,9 @@
 // The meanwhile lesson panel inside Claude Code's own window.
 //
-// Timing comes from the engine's events: the panel opens after 4 s of work,
+// Timing comes from the engine's events. In "moments" mode (the default) the
+// panel opens only when Claude does something a card explains (reads many
+// files, a command floods its context, one file edited again and again); in
+// "beginner" mode it also opens with the next lesson after 4 s of work. It
 // says when Claude needs the person, and how the turn ended (Esc included).
 // Lessons and progress come from the Go app: each action runs
 // `meanwhile lesson …` and draws the JSON it prints, so progress is saved
@@ -8,7 +11,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { ConceptInfo, DeepTurn, DeeperView, Lesson, PanelView, Phase } from '../types'
+import type { ConceptInfo, DeepTurn, DeeperView, Lesson, Mode, Moment, PanelView, Phase } from '../types'
 
 const PANE = 'meanwhile'
 const TITLE = 'meanwhile'
@@ -42,6 +45,18 @@ const band = atom({ plugin: 'meanwhile-panel', key: 'band' } as const, false)
 // kept across sessions in $.store; /meanwhile still opens it either way.
 const autoOpen = atom({ plugin: 'meanwhile-panel', key: 'autoOpen' } as const, true)
 const AUTO_OPEN = 'autoOpen'
+// moments (default) or beginner, kept across sessions in $.store.
+const mode = atom({ plugin: 'meanwhile-panel', key: 'mode' } as const, 'moments' as Mode)
+const MODE = 'mode'
+// The latest moment this turn, and whether the card on screen is a moment
+// card (Back then returns to the person's own place).
+const moment = atom({ plugin: 'meanwhile-panel', key: 'moment' } as const, null as Moment | null)
+const peeking = atom({ plugin: 'meanwhile-panel', key: 'peeking' } as const, false)
+
+async function setMode($: EngineInterface, m: Mode) {
+  await $.store.set(MODE, m)
+  await update($, mode, () => m)
+}
 
 async function setAutoOpen($: EngineInterface, on: boolean) {
   await $.store.set(AUTO_OPEN, on)
@@ -99,7 +114,24 @@ async function setPhase($: EngineInterface, phase: Phase) {
 async function runLesson($: EngineInterface, args: string[]) {
   await closeDeeper($) // a new screen: any explanation belonged to the old one
   const r = await runMeanwhile($, args)
-  if (r.data) await update($, lesson, () => r.data as Lesson)
+  if (r.data) {
+    await update($, lesson, () => r.data as Lesson)
+    await update($, peeking, () => false)
+  }
+  await update($, lessonError, () => r.error ?? '')
+}
+
+// readMoment shows the moment's card without moving saved progress, and
+// counts it as read so the same moment stays quiet for the rest of the day.
+async function readMoment($: EngineInterface) {
+  const m = await read($, moment)
+  if (!m) return
+  await closeDeeper($)
+  const r = await runMeanwhile($, ['read', m.conceptId, m.cardId])
+  if (r.data) {
+    await update($, lesson, () => r.data as Lesson)
+    await update($, peeking, () => true)
+  }
   await update($, lessonError, () => r.error ?? '')
 }
 
@@ -218,6 +250,7 @@ async function openPanel($: EngineInterface) {
 async function readFromBand($: EngineInterface) {
   await update($, band, () => false)
   await $.ui.close({ id: PANE })
+  if (await read($, moment)) await readMoment($) // the strip offered the moment's card
   await $.ui.open({ id: PANE, title: TITLE, rows: PANE_ROWS })
   isOpen = true
 }
@@ -240,6 +273,77 @@ let wantsOpen = false // the grace delay passed while Claude was blocked
 let blockedBy = ''
 const PERMISSION = 'permission-dialog'
 
+// Moments. Counted on the main loop only (a subagent's reads fill its own
+// context, not this one), and reset on every turn.start.
+const MANY_READS = 8 // distinct files read in one turn
+const BIG_OUTPUT_LINES = 300 // lines of one command's output the model reads
+const EDIT_LOOP = 3 // edits to the same file in one turn
+const MOMENT_GAP_MS = 3 * 60_000 // at most one moment every 3 minutes
+let readFiles = new Set<string>()
+let editCounts = new Map<string, number>()
+const firedMoments = new Set<string>() // each moment at most once per session
+let lastMomentAt = 0
+let momentBusy = false
+
+// Each moment's copy: what Claude just did, then why it matters and one
+// thing to do about it. The card behind Read explains the idea in full.
+function momentFor(id: Moment['id'], n: number, file = ''): Moment {
+  switch (id) {
+    case 'many-reads':
+      return {
+        id, conceptId: 'context-window', cardId: 'the-model-s-desk',
+        line: `Claude has read ${n} files this turn.`,
+        tip: 'Every file it reads stays in the conversation and is read again on each later step. If you know where the change belongs, name those files in your prompt (@path) so Claude doesn\'t have to search for them.',
+      }
+    case 'big-output':
+      return {
+        id, conceptId: 'context-engineering', cardId: 'curate-tool-output',
+        line: `That command put about ${n} lines of output into Claude's context.`,
+        tip: 'Claude reads all of it again on every later step, and the line that matters is easy to lose. Ask for quiet runs: a -q flag, only the failing tests, or | tail -50.',
+      }
+    case 'edit-loop':
+      return {
+        id, conceptId: 'context-window', cardId: 'why-long-chats-drift',
+        line: `Claude has changed ${file} ${n} times this turn.`,
+        tip: 'Many passes at one file can mean a fix that isn\'t landing, and every failed try stays in context. If it starts going in circles, stop it and restate the goal in a fresh chat.',
+      }
+  }
+}
+
+// fireMoment shows a moment, unless it already fired this session, another
+// fired in the last few minutes, or its card was read today.
+async function fireMoment($: EngineInterface, m: Moment) {
+  if (firedMoments.has(m.id) || momentBusy) return
+  const now = await $.clock.now()
+  if (now - lastMomentAt < MOMENT_GAP_MS) return
+  momentBusy = true
+  try {
+    firedMoments.add(m.id)
+    const peek = await runMeanwhile($, ['peek', m.conceptId, m.cardId])
+    if (peek.error || (peek.data as Lesson).read_today) return
+    lastMomentAt = now
+    await update($, moment, () => m)
+    if (isOpen || !(await read($, autoOpen))) return // the line shows at the top of an open panel
+    if ((await read($, view)).phase === 'blocked') {
+      wantsOpen = true // opens once the person has answered Claude
+      return
+    }
+    await openPanel($)
+    isOpen = true
+  } finally {
+    momentBusy = false
+  }
+}
+
+function lineCount(text: string): number {
+  const t = text.trimEnd()
+  return t === '' ? 0 : t.split('\n').length
+}
+
+function baseName(path: string): string {
+  return path.split('/').pop() || path
+}
+
 // unblock goes back to "working" once the person has answered.
 async function unblock($: EngineInterface) {
   blockedBy = ''
@@ -260,11 +364,13 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'meanwhile',
-      description: 'Open the meanwhile lesson panel (on / off: whether it opens by itself)',
-      argumentHint: '[on|off]',
+      description: 'Open the meanwhile lesson panel (on / off: whether it opens by itself; mode moments / beginner)',
+      argumentHint: '[on|off|mode moments|mode beginner]',
     })
     const stored = await $.store.get(AUTO_OPEN)
     await update($, autoOpen, () => stored !== false) // on unless turned off
+    const storedMode = await $.store.get(MODE)
+    await update($, mode, () => (storedMode === 'beginner' ? 'beginner' : 'moments'))
     return next(e)
   })
 
@@ -276,7 +382,26 @@ export const register: Register = on => {
     }
     if (arg === 'on') {
       await setAutoOpen($, true)
-      return { text: 'meanwhile will open by itself when Claude works for more than a few seconds.' }
+      return {
+        text:
+          (await read($, mode)) === 'beginner'
+            ? 'meanwhile will open by itself when Claude works for more than a few seconds.'
+            : 'meanwhile will open by itself when Claude does something worth explaining.',
+      }
+    }
+    if (arg.startsWith('mode')) {
+      const want = arg.slice(4).trim()
+      if (want === 'moments' || want === 'beginner') {
+        await setMode($, want)
+      } else if (want !== '') {
+        return { text: 'Usage: /meanwhile mode moments|beginner' }
+      }
+      return {
+        text:
+          (await read($, mode)) === 'beginner'
+            ? 'Beginner mode: the next lesson opens whenever Claude works a while, plus cards about what Claude is doing.'
+            : 'Moments mode: the panel opens only when Claude does something worth explaining. /meanwhile mode beginner adds general lessons.',
+      }
     }
     const v = await read($, view)
     if (v.phase !== 'working' && v.phase !== 'blocked') {
@@ -288,18 +413,25 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    // Since 2.1.353 a subagent's run raises turn.start too (with agentId);
+    // only the main loop's turn is the person's wait.
+    if (e.agentId !== undefined) return next(e)
     const now = await $.clock.now()
     turnId = e.turnId
     wantsOpen = false
     blockedBy = ''
+    readFiles = new Set()
+    editCounts = new Map()
     timer?.cancel()
     await update($, view, () => ({ phase: 'working', startedAt: now, endedAt: 0 }))
+    await update($, moment, () => null)
     const mine = e.turnId
     timer = $.clock.after(GRACE_MS, () => {
       void (async () => {
         if (turnId !== mine) return
         const v = await read($, view)
         if (!(await read($, autoOpen))) return // the person turned it off
+        if ((await read($, mode)) !== 'beginner') return // moments open the panel instead
         if (v.phase === 'working') {
           await openPanel($)
           isOpen = true
@@ -350,6 +482,20 @@ export const register: Register = on => {
     if (blockedBy !== '' && (blockedBy === e.tool_use_id || blockedBy === PERMISSION)) {
       await unblock($)
     }
+    if (!e.agentId && turnId && !result.deny && !result.isError) {
+      // Fire and forget: the model gets its result without waiting on us.
+      if (e.tool === 'Read') {
+        readFiles.add(e.file_path)
+        if (readFiles.size >= MANY_READS) void fireMoment($, momentFor('many-reads', readFiles.size))
+      } else if (e.tool === 'Bash') {
+        const n = lineCount(result.text ?? '')
+        if (n >= BIG_OUTPUT_LINES) void fireMoment($, momentFor('big-output', n))
+      } else if (e.tool === 'Edit' || e.tool === 'Write') {
+        const n = (editCounts.get(e.file_path) ?? 0) + 1
+        editCounts.set(e.file_path, n)
+        if (n >= EDIT_LOOP) void fireMoment($, momentFor('edit-loop', n, baseName(e.file_path)))
+      }
+    }
     return result
   })
 
@@ -362,9 +508,11 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await read($, band))) return next(e)
     const l = await read($, lesson)
+    const m = await read($, moment)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const teaser =
-      l?.screen === 'card' && l.concept && l.card
+    const teaser = m
+      ? `Right now: ${m.line}`
+      : l?.screen === 'card' && l.concept && l.card
         ? `${l.concept.title} ${l.card.index + 1}/${l.card.total}: ${l.card.title}`
         : 'a lesson is ready'
     return (
@@ -389,6 +537,9 @@ export const register: Register = on => {
     const failed = await read($, lessonError)
     const d = await read($, deeper)
     const auto = await read($, autoOpen)
+    const md = await read($, mode)
+    const m = await read($, moment)
+    const peek = await read($, peeking)
     const act = (...args: string[]) => () => runLesson($, args)
     const close = () => $.ui.close({ id: PANE })
     // Seated in the short box above the prompt (a narrow window): status and
@@ -563,7 +714,16 @@ export const register: Register = on => {
       }
     } else if (l.screen === 'card' && l.concept && l.card) {
       const last = l.card.index === l.card.total - 1
-      const cardButtons = (
+      const cardButtons = peek ? (
+        <Box flexDirection="row" gap={2}>
+          <Button key="moment-back" hotkey="b" onPress={act('current')}>
+            ‹ Back to your lesson
+          </Button>
+          <Button key="moment-deeper" hotkey="d" onPress={() => openDeeper($)}>
+            {l.card.has_deeper ? '📖 Your explanation' : 'Go deeper'}
+          </Button>
+        </Box>
+      ) : (
         <Box flexDirection="row" gap={2}>
           <Button hotkey="b" dimColor={l.card.index === 0} onPress={act('back')}>
             ‹ Back
@@ -600,10 +760,11 @@ export const register: Register = on => {
       ) : (
         <Box flexDirection="column">
           <Text dimColor>
+            {peek ? 'About what Claude is doing · ' : ''}
             {l.concept.title} · card {l.card.index + 1} of {l.card.total}
           </Text>
-          {l.last_time ? <Text dimColor>Last time: {l.last_time}</Text> : null}
-          {l.unmet && l.unmet.length > 0 ? (
+          {l.last_time && !peek ? <Text dimColor>Last time: {l.last_time}</Text> : null}
+          {l.unmet && l.unmet.length > 0 && !peek ? (
             <Text dimColor>Builds on {l.unmet.map(u => u.title).join(', ')} (not done yet)</Text>
           ) : null}
           <Text> </Text>
@@ -678,6 +839,9 @@ export const register: Register = on => {
         <Button key="auto-open" dimColor onPress={() => setAutoOpen($, !auto)}>
           {auto ? 'Auto-open: On' : 'Auto-open: Off'}
         </Button>
+        <Button key="mode" dimColor onPress={() => setMode($, md === 'moments' ? 'beginner' : 'moments')}>
+          {md === 'moments' ? 'Mode: Moments' : 'Mode: Beginner'}
+        </Button>
         <Button role="dismiss" hotkey="x" onPress={close}>
           ✕ Close
         </Button>
@@ -688,6 +852,36 @@ export const register: Register = on => {
         {header[v.phase]}
       </Text>
     )
+    // "Right now:" what Claude just did, with the card that explains it. No
+    // Read button while that card is already on screen.
+    const showingIt = peek && l?.card?.id === m?.cardId
+    const readButton =
+      m && !showingIt ? (
+        <Button key="moment-read" variant="primary" hotkey="r" onPress={() => readMoment($)}>
+          Read why ›
+        </Button>
+      ) : null
+    const rightNow = m ? (
+      compact ? (
+        <Box flexDirection="row" gap={2}>
+          <Text wrap="truncate-end">
+            <Text bold color="claude">Right now: </Text>
+            {m.line}
+          </Text>
+          {readButton}
+        </Box>
+      ) : (
+        <Box flexDirection="column">
+          <Text>
+            <Text bold color="claude">Right now: </Text>
+            {m.line}
+          </Text>
+          <Text dimColor>{m.tip}</Text>
+          {readButton}
+          <Text> </Text>
+        </Box>
+      )
+    ) : null
 
     if (compact) {
       return (
@@ -696,6 +890,7 @@ export const register: Register = on => {
             {status}
             {nav}
           </Box>
+          {rightNow}
           {body}
         </Box>
       )
@@ -705,6 +900,7 @@ export const register: Register = on => {
         {status}
         {l?.notice ? <Text dimColor>{l.notice}</Text> : null}
         <Text> </Text>
+        {rightNow}
         {body}
         <Text> </Text>
         {nav}

@@ -62,6 +62,12 @@ Checked with the prototype `mod/meanwhile-panel`, loaded by hot reload into an i
 - **Narrow windows** (verified 21 Nov 2026): a panel opened unasked in a narrow terminal returns `isPlaced: false` and stays undrawn. A strip in `AbovePrompt` ("📖 meanwhile · … [Read] [Later]") shows fine there. Pressing **Read** (close, then `$.ui.open`) seats the panel at any width, in a short box above the prompt (`e.props.placement === 'inline'`) that **scrolls** with the mouse or trackpad. `open({ rows })` asks for a taller box, but the layout decides. **`e.viewport.rows` is the whole terminal's height, not the panel's**, so use `placement` to choose a compact layout.
 - **Hot reload:** a mod in a session's `~/.claude/dev-mods/<session-id>/` folder doesn't come back after the session restarts or forks (the id changes). Reload the `plugin-authoring` skill and copy the mod into the new folder, or start with `claude --plugin-dir mod/meanwhile-panel`.
 
+## Mod API on Claude Code 2.1.353 (19 Dec 2026; from the types and `claude plugin test`, not yet live)
+
+- **`turn.start` now fires for subagent and teammate runs too**, with `agentId` set (the types say so; earlier builds raised none). A hook that follows only the person's turn must `return next(e)` when `e.agentId !== undefined`. Without that, a subagent's `turn.start` replaced the panel's `turnId`, the main turn's `turn.complete` was then ignored, and the panel stayed on "Claude is working". The mod's test "a subagent turn.start does not take over the person's turn" covers it.
+- **`tool.call`**: the tool's arguments are top-level fields of `e` (`e.file_path` for Read / Edit / Write, `e.command` for Bash), typed once `e.tool` is narrowed. `e.agentId` is set inside a subagent's loop. `next(e)` resolves `{ result, text, isError? }` or `{ deny }`; **`text` is the result as the model reads it**, for every tool. The moment cards count its lines for a Bash command's output. A huge output is stored in a file and the model reads only a preview (`result.persistedOutputPath`, `persistedOutputSize`), so the line count stays honest.
+- `claude plugin test` needs the test to answer every engine call the mod makes (`store.get`/`set`, `turn.start` → `{ turnId }`, `turn.complete` → `{ text }`, `ui.open`, `process.run` → `{ value: { exitCode, stdout, stderr, isStdoutTruncated, isStderrTruncated } }`). The test's `$` is typed `Engine` from `claude-code/testing`.
+
 ## Not yet verified
 
 - `StopFailure` payload: documented as carrying `error_type`. We read `error_type` and fall back to `error`.

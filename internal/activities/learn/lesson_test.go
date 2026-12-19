@@ -166,3 +166,45 @@ func TestLessonEverythingDoneListsAll(t *testing.T) {
 		t.Errorf("re-read starts at %s", l.Card.ID)
 	}
 }
+
+func TestPeekDoesNotMoveProgress(t *testing.T) {
+	f := newFixture(t)
+	must(t)(f.a.StartConcept("a"))
+	must(t)(f.a.Next()) // reading a-2
+
+	l := must(t)(f.a.Peek("a", "a-3"))
+	if l.Screen != ScreenCard || l.Card.ID != "a-3" || l.ReadToday {
+		t.Fatalf("peek: %+v %+v", l, l.Card)
+	}
+	// Back from a moment card is Current: still the person's own place.
+	if cur := must(t)(f.a.Current()); cur.Card.ID != "a-2" {
+		t.Fatalf("peek moved progress: %+v", cur.Card)
+	}
+
+	// Once the card has been read today, Peek says so.
+	if err := f.a.store.recordRead("a", "a-3", ""); err != nil {
+		t.Fatal(err)
+	}
+	if l := must(t)(f.a.Peek("a", "a-3")); !l.ReadToday {
+		t.Fatalf("read today not set: %+v", l)
+	}
+	if _, err := f.a.Peek("a", "nope"); err == nil {
+		t.Fatal("unknown card should fail")
+	}
+}
+
+func TestReadMomentCountsReadButKeepsPlace(t *testing.T) {
+	f := newFixture(t)
+	must(t)(f.a.StartConcept("a")) // reading a-1
+
+	l := must(t)(f.a.ReadMoment("a", "a-3"))
+	if l.Card.ID != "a-3" || !l.ReadToday {
+		t.Fatalf("read moment: %+v %+v", l, l.Card)
+	}
+	if cur := must(t)(f.a.Current()); cur.Card.ID != "a-1" {
+		t.Fatalf("read moment moved progress: %+v", cur.Card)
+	}
+	if _, err := f.a.ReadMoment("a", "nope"); err == nil {
+		t.Fatal("unknown card should fail")
+	}
+}

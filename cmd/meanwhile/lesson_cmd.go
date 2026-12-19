@@ -9,6 +9,8 @@ import (
 )
 
 const lessonUsage = `Usage: meanwhile lesson current|next|back|known|pick|start ID
+       meanwhile lesson peek CONCEPT CARD   (a card, without moving saved progress)
+       meanwhile lesson read CONCEPT CARD   (peek, and count the card as read today)
        meanwhile lesson deeper CONCEPT CARD
        meanwhile lesson deeper-save < {"concept","card","root_id","question","answer","model"}
 
@@ -59,6 +61,18 @@ func cmdLesson(args []string, e env) int {
 			return 2
 		}
 		res, err = l.StartConcept(args[1])
+	case "peek":
+		if len(args) < 3 {
+			fmt.Fprint(e.stderr, lessonUsage)
+			return 2
+		}
+		res, err = l.Peek(args[1], args[2])
+	case "read":
+		if len(args) < 3 {
+			fmt.Fprint(e.stderr, lessonUsage)
+			return 2
+		}
+		res, err = l.ReadMoment(args[1], args[2])
 	case "deeper":
 		if len(args) < 3 {
 			fmt.Fprint(e.stderr, lessonUsage)

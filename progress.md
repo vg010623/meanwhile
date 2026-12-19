@@ -4,7 +4,7 @@ Handoff file. A new session should be able to start from this alone. Keep it cur
 
 ## Current status
 
-**v1 (M0–M6) and M7 are done; in beta.** `v0.1.0-beta.3` is public (21 Nov 2026), with 6 real concepts. The owner decided to **get feedback on the concept first** (outreach to people in AI on LinkedIn, plus testers) before adding the remaining lessons ("Beta curriculum" below). Questions for testers: did the panel appear; did they read it while Claude worked or did it get in the way; static lessons vs. lessons tied to what Claude is doing; what would make them keep it on. Lessons show in a panel inside Claude Code (the `meanwhile-panel` plugin, installed by `meanwhile setup`), in the terminal app, or both; progress is shared. Next: the M7 follow-ups below, then "What's left on v1" (above all, the rest of the curriculum; the repo is already public). **Next step: build the context-aware "moment" cards (see "NEXT: context-aware moment cards" below).**
+**v1 (M0–M6) and M7 are done; in beta.** `v0.1.0-beta.3` is public (21 Nov 2026), with 6 real concepts. The owner decided to **get feedback on the concept first** (outreach to people in AI on LinkedIn, plus testers) before adding the remaining lessons ("Beta curriculum" below). Questions for testers: did the panel appear; did they read it while Claude worked or did it get in the way; static lessons vs. lessons tied to what Claude is doing; what would make them keep it on. Lessons show in a panel inside Claude Code (the `meanwhile-panel` plugin, installed by `meanwhile setup`), in the terminal app, or both; progress is shared. Next: the M7 follow-ups below, then "What's left on v1" (above all, the rest of the curriculum; the repo is already public). **Moment cards v1 are built (19 Dec 2026) but not yet tried live; see "Context-aware moment cards" below. Next step: the owner tries them live and reviews the moment copy, then a new beta and a second outreach round.**
 
 ## M7: lessons inside Claude Code's window ("Option A")
 
@@ -87,7 +87,16 @@ Layers: **core** (events, spool, wait state machine: knows nothing about learnin
 5. **Homebrew:** create the repo `vg010623/homebrew-tap` and add a repo secret `HOMEBREW_TAP_GITHUB_TOKEN` (a token with contents:write on the tap).
 6. **Release:** `git tag v0.1.0 && git push --tags`.
 
-## NEXT: context-aware "moment" cards (agreed with the owner, Dec 2026)
+## Context-aware "moment" cards (agreed with the owner, Dec 2026; v1 built 19 Dec 2026)
+
+**Built (19 Dec 2026), tested with `claude plugin test` (8 tests in `mod/meanwhile-panel/hooks/moments.test.tsx`) and type-checked; not yet tried live:**
+- Go: `meanwhile lesson peek CONCEPT CARD` (a card plus `read_today`, no progress change) and `lesson read CONCEPT CARD` (the same, and it records a read in `learn_card_reads`, which only feeds the "cards read" stat). Back = `lesson current`.
+- Mod (v0.3.0): the counters are in `tool.call` after `next(e)`, main loop only (`!e.agentId`), and reset on `turn.start`. Read: distinct `file_path`, 8 or more. Bash: lines of `result.text` (what the model reads), 300 or more. Edit/Write: the same `file_path` 3 times. Each moment fires once per session, at most one every 3 min, and not if `peek` says the card was read today. Detection is fire-and-forget, so the model never waits. The copy (line plus tip) is in `momentFor()` in `register.tsx`: **the owner still has to review it.** The edit-loop line says "Claude has changed a.go 3 times this turn", not "attempt N at this fix", because 3 edits aren't always a retry.
+- Panel: a "Right now:" line, the tip, and **Read why ›**, which runs `lesson read` and sets `peeking`. The card view then offers "‹ Back to your lesson" and Go deeper. In a narrow window the strip shows the moment, and its Read opens the moment card. Mode is in `$.store` `mode` (default `moments`), set with `/meanwhile mode moments|beginner` or the Mode button. In moments mode the 4 s grace timer opens nothing.
+- **Bug fixed along the way:** on 2.1.353, `turn.start` also fires for subagents (`agentId`), which made the panel stick on "working". See `docs/claude-code-behaviour.md`.
+- Open questions for the live try: whether 8 reads and 300 lines are good thresholds; whether, in moments mode, the panel should open straight on the moment card instead of the general lesson under the "Right now" line (today it follows the agreed design: line plus Read).
+
+### The original plan
 
 **Why.** About 40 cold emails got 1 reply. The tester liked that the card steps aside when Claude needs input and stays until the run ends, but **wouldn't keep general lessons open daily: "I'd use it if the cards reacted to what Claude was doing."** General lessons stay as a "beginner mode". This matches the owner's own doubt ("Near-term direction" below).
 

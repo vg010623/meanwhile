@@ -2,6 +2,7 @@ package learn
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/vg010623/meanwhile/internal/curriculum"
 )
@@ -39,6 +40,9 @@ type Lesson struct {
 	// ready is done), so the user can re-read any of them.
 	All    []ConceptInfo `json:"all,omitempty"`
 	Notice string        `json:"notice,omitempty"` // e.g. content folder errors
+	// ReadToday is set by Peek: the card was already read today, so a
+	// moment card should stay quiet.
+	ReadToday bool `json:"read_today,omitempty"`
 }
 
 // ConceptInfo describes a concept without its cards.
@@ -81,6 +85,48 @@ func (a *Activity) Current() (Lesson, error) {
 		l.LastTime = c.Cards[idx-1].Recap
 	}
 	return l, nil
+}
+
+// Peek returns one card without touching saved progress, for the "moment"
+// cards the panel shows when Claude does something worth explaining. Back
+// from it is Current, which still holds the person's real place.
+func (a *Activity) Peek(conceptID, cardID string) (Lesson, error) {
+	c, ok := a.cur.Concept(conceptID)
+	if !ok {
+		return Lesson{}, fmt.Errorf("no concept %q", conceptID)
+	}
+	for i, card := range c.Cards {
+		if card.ID != cardID {
+			continue
+		}
+		l, err := a.cardLesson(c, i)
+		if err != nil {
+			return l, err
+		}
+		n := a.store.now()
+		start := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, n.Location()).UnixMilli()
+		var reads int
+		if err := a.ctx.DB.QueryRow(`SELECT COUNT(*) FROM learn_card_reads WHERE concept_id = ? AND card_id = ? AND read_at >= ?`,
+			conceptID, cardID, start).Scan(&reads); err != nil {
+			return l, err
+		}
+		l.ReadToday = reads > 0
+		return l, nil
+	}
+	return Lesson{}, fmt.Errorf("no card %q in %q", cardID, conceptID)
+}
+
+// ReadMoment is Peek for a moment card the person chose to read: it counts
+// the read (so the same moment stays quiet for the rest of the day) and
+// still leaves the saved position alone.
+func (a *Activity) ReadMoment(conceptID, cardID string) (Lesson, error) {
+	if _, err := a.Peek(conceptID, cardID); err != nil {
+		return Lesson{}, err
+	}
+	if err := a.store.recordRead(conceptID, cardID, ""); err != nil {
+		return Lesson{}, err
+	}
+	return a.Peek(conceptID, cardID)
 }
 
 // Next records the current card as read and moves on; after the last card
