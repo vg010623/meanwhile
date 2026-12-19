@@ -1,17 +1,22 @@
 // The meanwhile lesson panel inside Claude Code's own window.
 //
-// Timing comes from the engine's events. In "moments" mode (the default) the
-// panel opens only when Claude does something a card explains (reads many
-// files, a command floods its context, one file edited again and again); in
-// "beginner" mode it also opens with the next lesson after 4 s of work. It
+// Timing comes from the engine's events: the panel opens after 4 s of work,
 // says when Claude needs the person, and how the turn ended (Esc included).
+// In "live" mode (the default) it shows what Claude is doing, in plain words:
+// each thing that entered its context this turn, with a flag on guesses,
+// errors, web content, loops, floods of output and a filling window, so the
+// person can spot a wrong fact before Claude builds on it. No model is
+// called for this. In "beginner" mode it shows general lessons instead, with
+// a "Right now:" line and a matching card when a moment fires.
 // Lessons and progress come from the Go app: each action runs
 // `meanwhile lesson …` and draws the JSON it prints, so progress is saved
 // in the same database the terminal app and `meanwhile stats` use.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { ConceptInfo, DeepTurn, DeeperView, Lesson, Mode, Moment, PanelView, Phase } from '../types'
+import type { ConceptInfo, ContextFill, DeepTurn, DeeperView, FeedItem, Lesson, Mode, Moment, PanelView, Phase } from '../types'
+import { contextBand, contextItem, EDIT_LOOP, FEED_CAP, FLAG_LABEL, FLAG_NOTE, foldReads, ICON, lineCount, newCounts, sayItem, toolItem, BIG_OUTPUT_LINES } from './feed'
+import type { Call, Outcome } from './feed'
 
 const PANE = 'meanwhile'
 const TITLE = 'meanwhile'
@@ -45,9 +50,12 @@ const band = atom({ plugin: 'meanwhile-panel', key: 'band' } as const, false)
 // kept across sessions in $.store; /meanwhile still opens it either way.
 const autoOpen = atom({ plugin: 'meanwhile-panel', key: 'autoOpen' } as const, true)
 const AUTO_OPEN = 'autoOpen'
-// moments (default) or beginner, kept across sessions in $.store.
-const mode = atom({ plugin: 'meanwhile-panel', key: 'mode' } as const, 'moments' as Mode)
+// live (default) or beginner, kept across sessions in $.store.
+const mode = atom({ plugin: 'meanwhile-panel', key: 'mode' } as const, 'live' as Mode)
 const MODE = 'mode'
+// The live feed: this turn's items, and how full the context window is.
+const feed = atom({ plugin: 'meanwhile-panel', key: 'feed' } as const, [] as FeedItem[])
+const contextFill = atom({ plugin: 'meanwhile-panel', key: 'contextFill' } as const, null as ContextFill | null)
 // The latest moment this turn, and whether the card on screen is a moment
 // card (Back then returns to the person's own place).
 const moment = atom({ plugin: 'meanwhile-panel', key: 'moment' } as const, null as Moment | null)
@@ -276,8 +284,6 @@ const PERMISSION = 'permission-dialog'
 // Moments. Counted on the main loop only (a subagent's reads fill its own
 // context, not this one), and reset on every turn.start.
 const MANY_READS = 8 // distinct files read in one turn
-const BIG_OUTPUT_LINES = 300 // lines of one command's output the model reads
-const EDIT_LOOP = 3 // edits to the same file in one turn
 const MOMENT_GAP_MS = 3 * 60_000 // at most one moment every 3 minutes
 let readFiles = new Set<string>()
 let editCounts = new Map<string, number>()
@@ -335,13 +341,38 @@ async function fireMoment($: EngineInterface, m: Moment) {
   }
 }
 
-function lineCount(text: string): number {
-  const t = text.trimEnd()
-  return t === '' ? 0 : t.split('\n').length
-}
-
 function baseName(path: string): string {
   return path.split('/').pop() || path
+}
+
+// The live feed's per-turn state, and the project folder paths are shown from.
+let cwd = ''
+let feedCounts = newCounts()
+let lastContextBand = 0
+
+async function pushFeed($: EngineInterface, item: FeedItem | undefined) {
+  if (!item) return
+  await update($, feed, f => [...f, item].slice(-FEED_CAP))
+}
+
+// noteStep reads one finished model request of the person's turn: the text
+// Claude wrote before its tool calls (its stated plan, or a guess), and how
+// full the context window is now.
+async function noteStep($: EngineInterface, answer: string, hasTools: boolean) {
+  const now = await $.clock.now()
+  if (hasTools) await pushFeed($, sayItem(answer, now)) // the final answer is in the chat already
+  const u = await $.session.usage()
+  const c = u.context
+  if (c.percent === undefined || c.tokens === undefined) return
+  const fill: ContextFill = { percent: c.percent, tokens: c.tokens, window: c.window }
+  await update($, contextFill, () => fill)
+  const b = contextBand(fill.percent)
+  if (b > lastContextBand) await pushFeed($, contextItem(fill.percent, now))
+  lastContextBand = b
+}
+
+function kTokens(n: number): string {
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
 }
 
 // unblock goes back to "working" once the person has answered.
@@ -364,13 +395,14 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'meanwhile',
-      description: 'Open the meanwhile lesson panel (on / off: whether it opens by itself; mode moments / beginner)',
-      argumentHint: '[on|off|mode moments|mode beginner]',
+      description: 'Open the meanwhile panel (on / off: whether it opens by itself; mode live / beginner)',
+      argumentHint: '[on|off|mode live|mode beginner]',
     })
+    cwd = e.cwd
     const stored = await $.store.get(AUTO_OPEN)
     await update($, autoOpen, () => stored !== false) // on unless turned off
     const storedMode = await $.store.get(MODE)
-    await update($, mode, () => (storedMode === 'beginner' ? 'beginner' : 'moments'))
+    await update($, mode, () => (storedMode === 'beginner' ? 'beginner' : 'live'))
     return next(e)
   })
 
@@ -382,25 +414,22 @@ export const register: Register = on => {
     }
     if (arg === 'on') {
       await setAutoOpen($, true)
-      return {
-        text:
-          (await read($, mode)) === 'beginner'
-            ? 'meanwhile will open by itself when Claude works for more than a few seconds.'
-            : 'meanwhile will open by itself when Claude does something worth explaining.',
-      }
+      return { text: 'meanwhile will open by itself when Claude works for more than a few seconds.' }
     }
     if (arg.startsWith('mode')) {
       const want = arg.slice(4).trim()
-      if (want === 'moments' || want === 'beginner') {
-        await setMode($, want)
+      if (want === 'live' || want === 'moments') {
+        await setMode($, 'live')
+      } else if (want === 'beginner') {
+        await setMode($, 'beginner')
       } else if (want !== '') {
-        return { text: 'Usage: /meanwhile mode moments|beginner' }
+        return { text: 'Usage: /meanwhile mode live|beginner' }
       }
       return {
         text:
           (await read($, mode)) === 'beginner'
-            ? 'Beginner mode: the next lesson opens whenever Claude works a while, plus cards about what Claude is doing.'
-            : 'Moments mode: the panel opens only when Claude does something worth explaining. /meanwhile mode beginner adds general lessons.',
+            ? 'Beginner mode: the panel shows short lessons while Claude works. /meanwhile mode live shows what Claude is doing instead.'
+            : 'Live mode: the panel shows what Claude is doing, in plain words, and flags what is worth a second look. /meanwhile mode beginner shows lessons instead.',
       }
     }
     const v = await read($, view)
@@ -422,16 +451,17 @@ export const register: Register = on => {
     blockedBy = ''
     readFiles = new Set()
     editCounts = new Map()
+    feedCounts = newCounts()
     timer?.cancel()
     await update($, view, () => ({ phase: 'working', startedAt: now, endedAt: 0 }))
     await update($, moment, () => null)
+    await update($, feed, () => [])
     const mine = e.turnId
     timer = $.clock.after(GRACE_MS, () => {
       void (async () => {
         if (turnId !== mine) return
         const v = await read($, view)
         if (!(await read($, autoOpen))) return // the person turned it off
-        if ((await read($, mode)) !== 'beginner') return // moments open the panel instead
         if (v.phase === 'working') {
           await openPanel($)
           isOpen = true
@@ -473,6 +503,14 @@ export const register: Register = on => {
     return answer
   })
 
+  // Each model request of the person's turn, passed through untouched; its
+  // result says what Claude wrote before calling tools.
+  on('turn.step', async function* ($, e, next) {
+    const r = yield* next(e)
+    if (e.agentId === undefined && e.turnId === turnId) void noteStep($, r.answer, r.toolUses.length > 0)
+    return r
+  })
+
   on('tool.call', async ($, e, next) => {
     if (e.tool === 'AskUserQuestion' && turnId) {
       blockedBy = e.tool_use_id
@@ -482,8 +520,13 @@ export const register: Register = on => {
     if (blockedBy !== '' && (blockedBy === e.tool_use_id || blockedBy === PERMISSION)) {
       await unblock($)
     }
-    if (!e.agentId && turnId && !result.deny && !result.isError) {
+    if (!e.agentId && turnId) {
       // Fire and forget: the model gets its result without waiting on us.
+      const now = await $.clock.now()
+      void pushFeed($, toolItem(e as unknown as Call, result as Outcome, feedCounts, cwd, now))
+    }
+    const beginner = (await read($, mode)) === 'beginner'
+    if (beginner && !e.agentId && turnId && !result.deny && !result.isError) {
       if (e.tool === 'Read') {
         readFiles.add(e.file_path)
         if (readFiles.size >= MANY_READS) void fireMoment($, momentFor('many-reads', readFiles.size))
@@ -509,12 +552,19 @@ export const register: Register = on => {
     if (e.props.hasSurvey || !(await read($, band))) return next(e)
     const l = await read($, lesson)
     const m = await read($, moment)
+    const f = await read($, feed)
+    const live = (await read($, mode)) === 'live'
     const { Box, Text, Button } = $.ui.resolve(e)
-    const teaser = m
-      ? `Right now: ${m.line}`
-      : l?.screen === 'card' && l.concept && l.card
-        ? `${l.concept.title} ${l.card.index + 1}/${l.card.total}: ${l.card.title}`
-        : 'a lesson is ready'
+    const lastFlag = [...f].reverse().find(it => it.flag)
+    const teaser = live
+      ? lastFlag
+        ? `⚠ ${lastFlag.text}`
+        : `Claude is working · ${f.length} step${f.length === 1 ? '' : 's'} so far`
+      : m
+        ? `Right now: ${m.line}`
+        : l?.screen === 'card' && l.concept && l.card
+          ? `${l.concept.title} ${l.card.index + 1}/${l.card.total}: ${l.card.title}`
+          : 'a lesson is ready'
     return (
       <Box flexDirection="row" gap={2}>
         <Text dimColor wrap="truncate-end">
@@ -540,6 +590,8 @@ export const register: Register = on => {
     const md = await read($, mode)
     const m = await read($, moment)
     const peek = await read($, peeking)
+    const f = await read($, feed)
+    const fill = await read($, contextFill)
     const act = (...args: string[]) => () => runLesson($, args)
     const close = () => $.ui.close({ id: PANE })
     // Seated in the short box above the prompt (a narrow window): status and
@@ -579,8 +631,74 @@ export const register: Register = on => {
         </Box>
       ))
 
+    // The live feed: what is worth a second look first (newest first, one
+    // per kind and file), then what Claude did, oldest first.
+    const lines = foldReads(f)
+    const shownLines = lines.slice(compact ? -6 : -25)
+    const earlier = lines.length - shownLines.length
+    const seen = new Set<string>()
+    const flagged: FeedItem[] = []
+    for (const it of [...f].reverse()) {
+      if (!it.flag) continue
+      const k = it.flag === 'loop' || it.flag === 'context' ? `${it.flag}:${it.file ?? ''}` : `${it.flag}:${it.at}:${it.text}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      flagged.push(it)
+      if (flagged.length >= (compact ? 2 : 4)) break
+    }
+    const cut = compact ? { wrap: 'truncate-end' as const } : {}
+    const liveFeed = (
+      <Box flexDirection="column">
+        {fill ? (
+          <Text dimColor>
+            Context: {Math.round(fill.percent)}% full ({kTokens(fill.tokens)} of {kTokens(fill.window)} tokens)
+          </Text>
+        ) : null}
+        {flagged.length > 0 ? (
+          <Box flexDirection="column">
+            {compact ? null : <Text> </Text>}
+            <Text bold color="warning">
+              ⚠ Worth a look
+            </Text>
+            {flagged.map((it, i) => (
+              <Box key={`flag-${i}`} flexDirection="column">
+                <Text {...cut}>
+                  {ICON[it.kind]} {it.text} <Text color="warning">· {it.flag ? FLAG_LABEL[it.flag] : ''}</Text>
+                </Text>
+                {it.detail && !compact ? <Text dimColor>   {it.detail}</Text> : null}
+                {it.flag && !compact ? <Text dimColor>   {FLAG_NOTE[it.flag]}</Text> : null}
+              </Box>
+            ))}
+          </Box>
+        ) : null}
+        {compact ? null : <Text> </Text>}
+        <Text bold>{v.phase === 'working' || v.phase === 'blocked' ? 'What Claude did this turn' : 'What Claude did last turn'}</Text>
+        {lines.length === 0 ? (
+          <Text dimColor>
+            {v.phase === 'working' ? 'Nothing yet: Claude is thinking…' : 'Nothing yet. This fills in while Claude works.'}
+          </Text>
+        ) : null}
+        {earlier > 0 ? (
+          <Text dimColor>
+            ({earlier} earlier step{earlier === 1 ? '' : 's'})
+          </Text>
+        ) : null}
+        {shownLines.map((ln, i) => (
+          <Box key={`feed-${i}`} flexDirection="column">
+            <Text {...cut} color={ln.flag === 'error' ? 'error' : undefined}>
+              {ICON[ln.kind]} {ln.text}
+              {ln.flag ? ' ⚠' : ''}
+            </Text>
+            {ln.detail && !compact ? <Text dimColor>   {ln.detail}</Text> : null}
+          </Box>
+        ))}
+      </Box>
+    )
+
     let body
-    if (v.phase === 'blocked') {
+    if (md === 'live') {
+      body = liveFeed
+    } else if (v.phase === 'blocked') {
       body = <Text>Switch to Claude. Your card will be here when you get back.</Text>
     } else if (failed !== '') {
       body = (
@@ -831,16 +949,16 @@ export const register: Register = on => {
 
     const nav = (
       <Box flexDirection="row" gap={2}>
-        {l?.screen !== 'picker' ? (
+        {md === 'beginner' && l?.screen !== 'picker' ? (
           <Button hotkey="p" dimColor onPress={act('pick')}>
             Pick another
           </Button>
         ) : null}
         <Button key="auto-open" dimColor onPress={() => setAutoOpen($, !auto)}>
-          {auto ? 'Auto-open: On' : 'Auto-open: Off'}
+          {auto ? "Don't open by itself" : 'Open by itself'}
         </Button>
-        <Button key="mode" dimColor onPress={() => setMode($, md === 'moments' ? 'beginner' : 'moments')}>
-          {md === 'moments' ? 'Mode: Moments' : 'Mode: Beginner'}
+        <Button key="mode" dimColor onPress={() => setMode($, md === 'live' ? 'beginner' : 'live')}>
+          {md === 'live' ? 'Show lessons' : 'Show live feed'}
         </Button>
         <Button role="dismiss" hotkey="x" onPress={close}>
           ✕ Close

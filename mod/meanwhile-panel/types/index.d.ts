@@ -52,9 +52,24 @@ export type Moment = {
   cardId: string
 }
 
-// moments: the panel opens only when a moment fires. beginner: it also
-// opens with the next general lesson whenever Claude works a while.
-export type Mode = 'moments' | 'beginner'
+// live (default): the panel shows the live feed of what Claude is doing.
+// beginner: it shows general lessons, with a "Right now:" line on moments.
+export type Mode = 'live' | 'beginner'
+
+// Why a feed item is worth a second look.
+export type FlagKind = 'guess' | 'error' | 'outside' | 'loop' | 'flood' | 'context'
+
+// One thing that entered Claude's context this turn, in plain words.
+export type FeedItem = {
+  kind: 'say' | 'read' | 'search' | 'run' | 'edit' | 'web' | 'agent' | 'plan' | 'tool' | 'context'
+  text: string
+  detail?: string // e.g. an error's key line
+  file?: string // for reads and edits, relative to the project
+  flag?: FlagKind
+  at: number // ms since the epoch
+}
+
+export type ContextFill = { percent: number; tokens: number; window: number }
 
 // "Go deeper": a conversation about one card, through the person's own
 // Claude session, saved in the Go app's database (shared with the
@@ -90,6 +105,8 @@ declare module 'claude-code' {
       band: boolean // the side panel couldn't be placed: show the strip above the prompt
       autoOpen: boolean // open by itself at all (mirrors $.store 'autoOpen')
       mode: Mode // mirrors $.store 'mode'
+      feed: FeedItem[] // this turn's feed, oldest first
+      contextFill: ContextFill | null // null before the first reading
       moment: Moment | null // the latest moment this turn
       peeking: boolean // the lesson on screen is a moment card, not the person's place
     }

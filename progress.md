@@ -4,7 +4,7 @@ Handoff file. A new session should be able to start from this alone. Keep it cur
 
 ## Current status
 
-**v1 (M0–M6) and M7 are done; in beta.** `v0.1.0-beta.3` is public (21 Nov 2026), with 6 real concepts. The owner decided to **get feedback on the concept first** (outreach to people in AI on LinkedIn, plus testers) before adding the remaining lessons ("Beta curriculum" below). Questions for testers: did the panel appear; did they read it while Claude worked or did it get in the way; static lessons vs. lessons tied to what Claude is doing; what would make them keep it on. Lessons show in a panel inside Claude Code (the `meanwhile-panel` plugin, installed by `meanwhile setup`), in the terminal app, or both; progress is shared. Next: the M7 follow-ups below, then "What's left on v1" (above all, the rest of the curriculum; the repo is already public). **Moment cards v1 are built (19 Dec 2026) but not yet tried live; see "Context-aware moment cards" below. Next step: the owner tries them live and reviews the moment copy, then a new beta and a second outreach round.**
+**v1 (M0–M6) and M7 are done; in beta.** `v0.1.0-beta.3` is public (21 Nov 2026), with 6 real concepts. The owner decided to **get feedback on the concept first** (outreach to people in AI on LinkedIn, plus testers) before adding the remaining lessons ("Beta curriculum" below). Questions for testers: did the panel appear; did they read it while Claude worked or did it get in the way; static lessons vs. lessons tied to what Claude is doing; what would make them keep it on. Lessons show in a panel inside Claude Code (the `meanwhile-panel` plugin, installed by `meanwhile setup`), in the terminal app, or both; progress is shared. Next: the M7 follow-ups below, then "What's left on v1" (above all, the rest of the curriculum; the repo is already public). **The live feed is built (19 Dec 2026, panel v0.4.0), not yet tried live; see "Live feed" below. Next step: the owner tries it live (`go install ./cmd/meanwhile`, then `claude plugin update meanwhile-panel@meanwhile` with the 2.1.353 build), then the end-of-turn context check (next phase), a new beta and a second outreach round.**
 
 ## M7: lessons inside Claude Code's window ("Option A")
 
@@ -87,7 +87,24 @@ Layers: **core** (events, spool, wait state machine: knows nothing about learnin
 5. **Homebrew:** create the repo `vg010623/homebrew-tap` and add a repo secret `HOMEBREW_TAP_GITHUB_TOKEN` (a token with contents:write on the tap).
 6. **Release:** `git tag v0.1.0 && git push --tags`.
 
-## Context-aware "moment" cards (agreed with the owner, Dec 2026; v1 built 19 Dec 2026)
+## Live feed: what Claude is doing, in plain words (owner's decision, 19 Dec 2026; built the same day)
+
+**Why (owner):** the moment cards worked live, but static lesson cards are the wrong thing for Moments. What helps is seeing, in simple words, what Claude is doing right now, so the person can spot when **a wrong thing gets into the context** (it then becomes a "fact" for Claude and quietly spoils the rest of the turn) and step in. A cheap model narrating every step was considered and **rejected**: it costs tokens on big sessions and only copies what Claude already has. **No model calls in the feed.**
+
+**What's built (panel v0.4.0):**
+- Modes: **live** (default; `$.store` `mode`) and **beginner** (lessons; the moment cards and `lesson peek/read` live on there only). `/meanwhile mode live|beginner` (`moments` still works as an alias for live), and the button "Show lessons" / "Show live feed". Buttons now say what they do ("Don't open by itself"), because "Mode: Beginner" read as ambiguous.
+- In live mode the panel opens after the 4 s grace delay and shows **What Claude did this turn**: each main-loop tool call in plain words (`hooks/feed.ts` `toolItem`: Read with line range, searches with result counts, commands by their description, edits with +/− lines, web, helper agents, MCP tools), runs of reads folded into one line, plus what Claude wrote before its tool calls (`turn.step` → `answer`; the final answer is left out, it's in the chat). Context fill shows at the top (`$.session.usage()`).
+- **Worth a look** (newest first, up to 4), each with a note on what to do: **guess** (Claude's own words: probably, likely, I assume, I think, seems to…), **error** (a failed call; shows the cause line, not the dump), **outside** (WebFetch / WebSearch), **loop** (3rd change to one file in a turn), **flood** (300+ lines of command output), **context** (crossing 50 / 75 / 90 %).
+- Left out on purpose: **thinking** (only in the raw stream; hooking it sits in Claude's response path), **stale reads** (Claude Code already tells Claude when a file it read changed), files outside the project (reading library source is normal).
+- Tests: `hooks/feed.test.tsx` has the owner's eval idea as a replay: one task, once with clean context and once with a wrong fact planted (an outdated web page → a guess built on it → failing tests). The clean run must raise **no** flags; the bad one must flag each step where the wrong fact entered. It caught a real bug on the first run (the error line picked "FAIL …" over the cause). 14 tests in all, plus `tsc` and `plugin validate`.
+- **Still to check live:** that `turn.step`'s `answer` and `$.session.usage()` behave as the types say (no end-to-end test raises them); whether the guess words are too noisy; how the feed reads in a narrow window.
+
+**Next phase (owner, agreed, not built):** at the end of a turn, one call to a cheap model reads what happened in the turn and judges whether something bad got into the context (a wrong fact, an outdated source, an error Claude chased), so the person can correct or remove it and free up the window. One call per turn, behind the same up-front "uses your Claude account" consent as Go deeper.
+**Also planned:** the eval with people: show testers the feed of the wrong-fact run and see whether, and how fast, they spot the mistake. Good material for the next outreach round too.
+
+## Context-aware "moment" cards (agreed with the owner, Dec 2026; v1 built 19 Dec 2026; now beginner mode only)
+
+The owner tried them live on 19 Dec 2026: the 8-reads moment fired at the right time and the card opened and went back correctly. Then the owner decided Moments should be the live feed above instead.
 
 **Built (19 Dec 2026), tested with `claude plugin test` (8 tests in `mod/meanwhile-panel/hooks/moments.test.tsx`) and type-checked; not yet tried live:**
 - Go: `meanwhile lesson peek CONCEPT CARD` (a card plus `read_today`, no progress change) and `lesson read CONCEPT CARD` (the same, and it records a read in `learn_card_reads`, which only feeds the "cards read" stat). Back = `lesson current`.

@@ -35,7 +35,8 @@ function cardJSON(concept: string, card: string, readToday: boolean) {
 // `meanwhile lesson …` call and every panel open.
 function world(on: On, opts: { readToday?: boolean; output?: string; mode?: string } = {}) {
   const calls: string[][] = []
-  const store = new Map<string, unknown>(opts.mode ? [['mode', opts.mode]] : [])
+  // Moments (a card per moment) are beginner mode's; live mode shows the feed.
+  const store = new Map<string, unknown>([['mode', opts.mode ?? 'beginner']])
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
   on('store.set', (_, e) => {
     store.set(e.key, e.value)
@@ -99,12 +100,21 @@ test('eight files read in one turn opens the panel on a moment', async ($, on) =
   await ui.unmount()
 })
 
-test('moments mode never opens the panel just for working a while', async ($, on) => {
+test('live mode opens on the feed after the grace delay, and never runs a moment', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
-  const w = world(on)
+  const w = world(on, { mode: 'live' })
   await start($)
-  await clock.advance(10_000)
+  for (let i = 1; i <= 8; i++) await $.tool.call({ tool: 'Read', file_path: `/r/f${i}.go` })
+  await clock.settle()
   expect(w.opens.length).toBe(0)
+  expect(w.calls.filter(c => c[0] === 'peek').length).toBe(0)
+
+  await clock.advance(5_000)
+  expect(w.opens).toEqual(['meanwhile'])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Read 8 files: f1\.go, f2\.go, f3\.go \+5 more/ })).toBeDefined()
+  expect(await ui.find({ key: 'moment-read' })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('beginner mode opens the next lesson after the grace delay', async ($, on) => {
