@@ -315,3 +315,15 @@ func TestRenderMarkdown(t *testing.T) {
 		}
 	}
 }
+
+func TestGlance(t *testing.T) {
+	f := newFixture(t)
+	v := f.start() // nothing in progress: the picker
+	if g := v.Glance(); g == "" || !strings.HasPrefix(g, "Ready for you: ") {
+		t.Errorf("picker glance %q", g)
+	}
+	press(v, "enter") // open the first pick
+	if g := v.Glance(); !strings.Contains(g, "Recap of") {
+		t.Errorf("card glance %q", g)
+	}
+}

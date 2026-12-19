@@ -34,6 +34,7 @@ func (a *fakeActivity) Start(activity.WaitInfo) activity.View {
 }
 
 type fakeView struct {
+	glance    string
 	calls     []string
 	keys      []string
 	capturing bool
@@ -49,6 +50,7 @@ func (v *fakeView) Update(msg tea.Msg) tea.Cmd {
 }
 func (v *fakeView) Render(w, h int) string        { return "CARD CONTENT" }
 func (v *fakeView) KeyHelp() string               { return "enter next" }
+func (v *fakeView) Glance() string                { return v.glance }
 func (v *fakeView) Capturing() bool               { return v.capturing }
 func (v *fakeView) WaitStarted(activity.WaitInfo) { v.calls = append(v.calls, "started") }
 func (v *fakeView) WaitPaused()                   { v.calls = append(v.calls, "paused") }
@@ -381,6 +383,25 @@ func TestCompactAndErrorBanner(t *testing.T) {
 	h.m.Update(tea.WindowSizeMsg{Width: 30, Height: 5})
 	if s := h.screen(); !strings.Contains(s, "Claude finished") || !strings.Contains(s, "enlarge") {
 		t.Errorf("compact:\n%s", s)
+	}
+}
+
+// A narrow split shows the lesson's one-line takeaway, not only "enlarge
+// this pane" (tester feedback, Dec 2026).
+func TestCompactShowsGlance(t *testing.T) {
+	h := newHarness(t)
+	h.event(0, events.WaitStarted)
+	h.tick(5) // past the grace delay: the lesson is open
+	h.act.view.glance = "Tokens: models see integer IDs, not letters."
+	h.m.Update(tea.WindowSizeMsg{Width: 30, Height: 5})
+	s := h.screen()
+	if !strings.Contains(s, "Claude working") || !strings.Contains(s, "Tokens: models see") || !strings.Contains(s, "not letters.") || strings.Contains(s, "enlarge this pane") {
+		t.Errorf("compact with a glance:\n%s", s)
+	}
+	// Too short for the whole line: it is cut with an ellipsis, never spills.
+	h.m.Update(tea.WindowSizeMsg{Width: 20, Height: 2})
+	if s := h.screen(); strings.Count(s, "\n") != 1 || !strings.Contains(s, "…") {
+		t.Errorf("two-line compact:\n%s", s)
 	}
 }
 

@@ -75,6 +75,39 @@ func (v *view) WaitPaused()                     {}
 func (v *view) WaitResumed()                    {}
 func (v *view) WaitEnded(string)                {}
 
+// Glance is the one line a narrow split shows instead of the card: the
+// card's recap, or what's waiting on the other screens.
+func (v *view) Glance() string {
+	switch v.screen {
+	case scrCard, scrNote:
+		if v.concept == nil {
+			break
+		}
+		c := v.concept.Cards[v.card]
+		if c.Recap != "" {
+			return v.concept.Title + ": " + c.Recap
+		}
+		return v.concept.Title + ": " + c.Title
+	case scrHome:
+		if v.cont != nil {
+			return "Continue: " + v.cont.Title
+		}
+	case scrPicker:
+		if len(v.list) > 0 {
+			return "Ready for you: " + v.list[0].Title
+		}
+	case scrComplete:
+		if v.concept != nil {
+			return "Finished: " + v.concept.Title
+		}
+	case scrDeeper, scrConsent, scrHistory:
+		if v.concept != nil {
+			return "Going deeper: " + v.concept.Title
+		}
+	}
+	return ""
+}
+
 func (v *view) refresh() {
 	prog, err := v.a.store.all()
 	if err != nil {

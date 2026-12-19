@@ -47,6 +47,13 @@ type Activity interface {
 // View is the activity's part of the screen while the UI is awake. The
 // shell owns the banners ("Claude finished", "Claude needs you") and the
 // global keys (skip, quit); the view owns everything in between.
+// Glancer is an optional extra for a View: one line that stands on its own,
+// for panes too small to show the view itself (a narrow split). "" means
+// nothing to say.
+type Glancer interface {
+	Glance() string
+}
+
 type View interface {
 	Init() tea.Cmd
 	Update(msg tea.Msg) tea.Cmd

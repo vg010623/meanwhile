@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/vg010623/meanwhile/internal/activity"
 	"github.com/vg010623/meanwhile/internal/core"
 	"github.com/vg010623/meanwhile/internal/events"
 )
@@ -202,10 +203,31 @@ func (m *Model) compactView() string {
 		line = "meanwhile · waiting"
 	}
 	out := truncate(line, m.width)
-	if m.height > 1 {
-		out += "\n" + dim.Render(truncate("enlarge this pane to read", m.width))
+	if m.height <= 1 {
+		return out
 	}
-	return out
+	// A one-line takeaway from the open lesson, so a narrow split is still
+	// worth glancing at (tester feedback, Dec 2026).
+	if g, ok := m.view.(activity.Glancer); ok && m.phase == awake && m.status != blocked {
+		if glance := g.Glance(); glance != "" {
+			room := m.height - 1
+			lines := strings.Split(lipgloss.NewStyle().Width(max(m.width, 1)).Render(glance), "\n")
+			for i := range lines {
+				lines[i] = strings.TrimRight(lines[i], " ")
+			}
+			hint := len(lines) < room // a spare line left for the hint
+			if len(lines) > room {
+				lines = lines[:room]
+				lines[room-1] = truncate(strings.TrimRight(lines[room-1], " ")+" …", m.width)
+			}
+			out += "\n" + strings.Join(lines, "\n")
+			if hint {
+				out += "\n" + dim.Render(truncate("enlarge to read the full card", m.width))
+			}
+			return out
+		}
+	}
+	return out + "\n" + dim.Render(truncate("enlarge this pane to read", m.width))
 }
 
 // stack places top lines at the top and bottom lines at the bottom.
